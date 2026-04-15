@@ -54,7 +54,7 @@ A Flutter mobile application for discovering, documenting, and managing landmark
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/nerdyomi/CSE489_lab_mid.git
+   git clone https://github.com/shuvr-0/CSE489.git
    cd bd_landmarks
    ```
 
@@ -172,7 +172,7 @@ lib/
 
 ## Contributing
 
-This project was created as part of CSE489 coursework. For issues or improvements, please contact nabid.hasan.omi@g.bracu.ac.bd
+This project was developed for educational purposes as part of the CSE 489 course curriculum. For issues or improvements, please contact the project maintainer.
 
 ## License
 
