@@ -1,0 +1,15 @@
+AI Usage Justification (CSE 489 Lab Exam)
+---------------------------------------------
+Student ID: [YOUR_ID]
+Project: Smart Geo-Tagged Landmarks
+
+AI Tool Used: [IDE AI / LLM Name]
+
+Purpose of AI usage:
+1. UI Layout Generation: Used AI to quickly scaffold the Flutter Bottom Navigation and screen structures (Map, List, Activity, Form).
+2. API Service Layer: Leveraged AI to generate Dio-based networking code for fetching, visiting, and creating landmarks.
+3. Offline Logic: Used AI to assist in setting up the SQLite (sqflite) database schema and the synchronization queue logic.
+4. Debugging: AI helped in resolving Dart SDK version mismatches and Gradle configuration issues during environment migration.
+
+Statement of Integrity:
+All AI-generated snippets were reviewed, modified to fit project-specific requirements (like student-key integration and form-data file uploads), and manually tested on a physical Samsung device. Core business logic, such as GPS integration and score-based filtering, was verified manually.

@@ -57,14 +57,20 @@ class _OverviewMapScreenState extends State<OverviewMapScreen> {
         height: 40,
         child: GestureDetector(
           onTap: () => _showLandmarkBottomSheet(landmark),
-          child: const Icon(
+          child: Icon(
             Icons.location_on,
-            color: Colors.red,
+            color: _getScoreColor(landmark.score),
             size: 40,
           ),
         ),
       );
     }).toList();
+  }
+
+  Color _getScoreColor(double score) {
+    if (score < 30) return Colors.red;
+    if (score < 70) return Colors.orange;
+    return Colors.green;
   }
 
   void _showLandmarkBottomSheet(Landmark landmark) {

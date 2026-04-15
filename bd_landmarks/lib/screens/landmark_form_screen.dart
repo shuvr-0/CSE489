@@ -36,6 +36,9 @@ class _LandmarkFormScreenState extends State<LandmarkFormScreen> {
       _titleController.text = widget.landmark!.title;
       _latController.text = widget.landmark!.lat.toString();
       _lonController.text = widget.landmark!.lon.toString();
+    } else {
+      // Auto-fetch GPS location for new entry (Requirement 6)
+      WidgetsBinding.instance.addPostFrameCallback((_) => _getCurrentLocation());
     }
   }
 

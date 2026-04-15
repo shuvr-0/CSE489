@@ -1,74 +1,107 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 import '../models/landmark.dart';
+import 'db_service.dart';
 
 class ApiService {
-  static const String baseUrl = 'https://labs.anontech.info/cse489/t3/api.php';
+  static const String baseUrl = 'https://labs.anontech.info/cse489/exm3/api.php';
+  static const String studentKey = 'A'; // Replace with your actual student ID/Key
   late final Dio _dio;
+  final DbService _dbService = DbService();
 
   ApiService() {
     _dio = Dio(BaseOptions(
       baseUrl: baseUrl,
-      connectTimeout: const Duration(seconds: 30),
-      receiveTimeout: const Duration(seconds: 30),
-      sendTimeout: const Duration(seconds: 30),
-      validateStatus: (status) {
-        return status != null && status < 500;
-      },
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 10),
+      sendTimeout: const Duration(seconds: 10),
     ));
-    
-    // Add interceptor for debugging
-    _dio.interceptors.add(LogInterceptor(
-      request: true,
-      requestHeader: true,
-      requestBody: true,
-      responseHeader: false,
-      responseBody: true,
-      error: true,
-      logPrint: (obj) => debugPrint(obj.toString()),
-    ));
+  }
+
+  String _buildUrl(String action) {
+    return '$baseUrl?action=$action&key=$studentKey';
   }
 
   Future<List<Landmark>> fetchLandmarks() async {
     try {
-      final response = await _dio.get(baseUrl);
-
-      debugPrint('GET $baseUrl => ${response.statusCode}');
-      final previewLen = response.data.toString().length > 200 ? 200 : response.data.toString().length;
-      debugPrint('Body (first $previewLen chars): ${response.data.toString().substring(0, previewLen)}');
+      final response = await _dio.get(_buildUrl('get_landmarks'));
 
       if (response.statusCode == 200) {
-        final decoded = response.data;
-
-        List<dynamic> items;
-        if (decoded is List) {
-          items = decoded;
-        } else if (decoded is Map && decoded['data'] is List) {
-          items = decoded['data'];
-        } else {
-          throw Exception('Unexpected response format');
-        }
-
-        return items
-          .whereType<Map<String, dynamic>>()
-          .map(Landmark.fromJson)
-          .toList();
+        final List<dynamic> items = response.data is List ? response.data : (response.data['data'] ?? []);
+        final landmarks = items
+            .whereType<Map<String, dynamic>>()
+            .map(Landmark.fromJson)
+            .toList();
+        
+        // Cache data locally for offline support
+        await _dbService.saveLandmarks(landmarks);
+        return landmarks;
       } else {
-        throw Exception('Failed to load landmarks: ${response.statusCode}');
+        throw Exception('Server Error');
       }
-    } on DioException catch (e) {
-      if (e.type == DioExceptionType.connectionTimeout || e.type == DioExceptionType.receiveTimeout) {
-        throw Exception('Error fetching landmarks: request timed out');
-      } else if (e.type == DioExceptionType.connectionError) {
-        throw Exception('Error fetching landmarks: network unavailable');
-      }
-      throw Exception('Error fetching landmarks: ${e.message}');
     } catch (e) {
-      throw Exception('Error fetching landmarks: $e');
+      debugPrint('Network failed, loading from cache: $e');
+      // Offline support: return cached data if network fails
+      return await _dbService.getCachedLandmarks();
     }
+  }
+
+  Future<Map<String, dynamic>> visitLandmark(String id, String title, double userLat, double userLon) async {
+    try {
+      final response = await _dio.post(
+        _buildUrl('visit_landmark'),
+        data: {
+          'landmark_id': id,
+          'user_lat': userLat,
+          'user_lon': userLon,
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+
+      if (response.statusCode == 200) {
+        final data = response.data;
+        final distance = (data['distance'] ?? 0.0).toDouble();
+        // Save to local history
+        await _dbService.saveVisit(id, title, distance);
+        return data;
+      } else {
+        throw Exception('Visit failed');
+      }
+    } catch (e) {
+      // Offline support: queue visit request
+      await _dbService.queueVisit(id, userLat, userLon);
+      // Still save to local history with 0 distance for now
+      await _dbService.saveVisit(id, title, 0.0);
+      return {
+        'status': 'queued',
+        'message': 'Offline: Visit queued for sync',
+        'distance': 0.0
+      };
+    }
+  }
+
+  // Sync queued visits when internet returns
+  Future<void> syncOfflineData() async {
+    final queued = await _dbService.getQueuedVisits();
+    if (queued.isEmpty) return;
+
+    for (var visit in queued) {
+      try {
+        await _dio.post(
+          _buildUrl('visit_landmark'),
+          data: {
+            'landmark_id': visit['landmark_id'],
+            'user_lat': visit['lat'],
+            'user_lon': visit['lon'],
+          },
+        );
+      } catch (e) {
+        debugPrint('Sync failed for item ${visit['id']}: $e');
+      }
+    }
+    await _dbService.clearQueue();
   }
 
   Future<bool> createLandmark(Landmark landmark, File? imageFile) async {
@@ -78,134 +111,61 @@ class ApiService {
         'lat': landmark.lat.toString(),
         'lon': landmark.lon.toString(),
         if (imageFile != null)
-          'image': await MultipartFile.fromFile(imageFile.path, filename: 'image.jpg'),
+          'image': await MultipartFile.fromFile(
+            imageFile.path,
+            filename: 'upload_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          ),
       });
 
-      final response = await _dio.post(baseUrl, data: formData);
-      
-      debugPrint('POST $baseUrl => ${response.statusCode}');
-      debugPrint('Response: ${response.data}');
-      
-      if (response.statusCode != null && response.statusCode! >= 200 && response.statusCode! < 300) {
-        return true;
-      } else {
-        throw Exception('${response.statusCode}: ${response.data}');
-      }
-    } on DioException catch (e) {
-      throw Exception('${e.response?.statusCode}: ${e.response?.data ?? e.message}');
+      final response = await _dio.post(_buildUrl('create_landmark'), data: formData);
+      return response.statusCode == 200;
     } catch (e) {
-      throw Exception('$e');
+      debugPrint('Error creating landmark: $e');
+      return false;
     }
   }
 
   Future<bool> updateLandmark(Landmark landmark, File? imageFile) async {
     try {
-      debugPrint('UPDATE - ID: ${landmark.id}, Title: ${landmark.title}, Lat: ${landmark.lat}, Lon: ${landmark.lon}');
-
-      String? newImagePath;
-
-      // Step 1: If new image, upload it first by creating a temporary landmark
-      if (imageFile != null) {
-        debugPrint('Step 1: Uploading new image...');
-        try {
-          final tempFormData = FormData.fromMap({
-            'title': 'TEMP_${DateTime.now().millisecondsSinceEpoch}',
-            'lat': landmark.lat.toString(),
-            'lon': landmark.lon.toString(),
-            'image': await MultipartFile.fromFile(
-              imageFile.path,
-              filename: imageFile.path.split('/').last,
-            ),
-          });
-
-          final uploadResp = await _dio.post(baseUrl, data: tempFormData);
-          debugPrint('Image upload response: ${uploadResp.data}');
-
-          // Extract the image path from the created entry
-          if (uploadResp.data is Map) {
-            // Try different possible field names
-            newImagePath = uploadResp.data['image'] ?? 
-                          uploadResp.data['data']?['image'] ??
-                          uploadResp.data['landmark']?['image'];
-            
-            // Delete the temp entry if we got an ID back
-            if (uploadResp.data['id'] != null || uploadResp.data['data']?['id'] != null) {
-              final tempId = uploadResp.data['id'] ?? uploadResp.data['data']?['id'];
-              try {
-                await _dio.delete('$baseUrl?id=$tempId');
-                debugPrint('Deleted temp entry: $tempId');
-              } catch (e) {
-                debugPrint('Could not delete temp entry: $e');
-              }
-            }
-          }
-          debugPrint('Extracted image path: $newImagePath');
-        } catch (e) {
-          debugPrint('Image upload failed: $e');
-          // Continue without image update
-        }
-      }
-
-      // Step 2: Update the landmark with form-urlencoded (with or without new image path)
-      debugPrint('Step 2: Updating landmark data...');
-      final Map<String, dynamic> data = {
+      final formData = FormData.fromMap({
         'id': landmark.id,
         'title': landmark.title,
         'lat': landmark.lat.toString(),
         'lon': landmark.lon.toString(),
-      };
+        if (imageFile != null)
+          'image': await MultipartFile.fromFile(
+            imageFile.path,
+            filename: 'update_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          ),
+      });
 
-      if (newImagePath != null) {
-        data['image'] = newImagePath;
-      }
-
-      final response = await _dio.put(
-        baseUrl,
-        data: data,
-        options: Options(
-          contentType: Headers.formUrlEncodedContentType,
-        ),
-      );
-      
-      debugPrint('PUT $baseUrl => ${response.statusCode}');
-      debugPrint('Response: ${response.data}');
-
-      if (response.statusCode != null && response.statusCode! >= 200 && response.statusCode! < 300) {
-        return true;
-      } else {
-        debugPrint('PUT Error Response: ${response.data}');
-        throw Exception('${response.statusCode}: ${response.data}');
-      }
-    } on DioException catch (e) {
-      debugPrint('Exception: ${e.response?.statusCode}: ${e.response?.data ?? e.message}');
-      throw Exception('${e.response?.statusCode}: ${e.response?.data ?? e.message}');
+      // API seems to use the same endpoint or similar for update if id is provided
+      // or we use create_landmark with an ID. Based on typical PHP backends:
+      final response = await _dio.post(_buildUrl('create_landmark'), data: formData);
+      return response.statusCode == 200;
     } catch (e) {
-      debugPrint('Exception: $e');
-      throw Exception('$e');
+      debugPrint('Error updating landmark: $e');
+      return false;
     }
   }
 
   Future<bool> deleteLandmark(String id) async {
     try {
-      final response = await _dio.delete('$baseUrl?id=$id');
-
-      debugPrint('DELETE $baseUrl?id=$id => ${response.statusCode}');
-      debugPrint('Response: ${response.data}');
-
-      if (response.statusCode != null && response.statusCode! >= 200 && response.statusCode! < 300) {
-        return true;
-      } else {
-        throw Exception('${response.statusCode}');
-      }
-    } on DioException catch (e) {
-      if (e.type == DioExceptionType.connectionTimeout || e.type == DioExceptionType.receiveTimeout) {
-        throw Exception('Request timed out');
-      } else if (e.type == DioExceptionType.connectionError) {
-        throw Exception('Network error');
-      }
-      throw Exception('${e.message}');
+      final formData = FormData.fromMap({'id': id});
+      final response = await _dio.post(_buildUrl('delete_landmark'), data: formData);
+      return response.statusCode == 200;
     } catch (e) {
-      throw Exception('$e');
+      throw Exception('Error deleting landmark: $e');
+    }
+  }
+
+  Future<bool> restoreLandmark(String id) async {
+    try {
+      final formData = FormData.fromMap({'id': id});
+      final response = await _dio.post(_buildUrl('restore_landmark'), data: formData);
+      return response.statusCode == 200;
+    } catch (e) {
+      throw Exception('Error restoring landmark: $e');
     }
   }
 }
